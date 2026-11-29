@@ -77,6 +77,32 @@
     button.refresh.loading svg { animation: spin 1s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
+    /* Reiter */
+    .tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 4px;
+    }
+    .tabs button {
+      flex: 1;
+      font: inherit;
+      font-size: 1rem;
+      font-weight: 600;
+      padding: 10px;
+      border: 0;
+      border-radius: 10px;
+      color: var(--muted);
+      background: transparent;
+      cursor: pointer;
+    }
+    .tabs button[aria-selected="true"] { color: #fff; background: var(--accent); }
+    @media (prefers-color-scheme: dark) {
+      .tabs button[aria-selected="true"] { color: #0f1216; }
+    }
+
     h2 {
       font-size: 1rem;
       font-weight: 600;
@@ -136,12 +162,18 @@
     </button>
   </header>
 
-  <div id="days"></div>
+  <nav class="tabs" role="tablist">
+    <button id="tabNow" role="tab" aria-selected="true" aria-controls="days" type="button">Aktuell</button>
+    <button id="tabWeekend" role="tab" aria-selected="false" aria-controls="days" type="button">Wochenende</button>
+  </nav>
+
+  <div id="days" role="tabpanel"></div>
 
   <p class="hint">
     Temperatur = Mittel · Regen % = höchster Wert · mm = Summe im Zeitfenster<br>
+    <span id="weekendNote" hidden>Vorhersagen für mehrere Tage im Voraus sind weniger genau.<br></span>
     Daten: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (DWD ICON)<br>
-    Version v1
+    Version v2
   </p>
 </main>
 
@@ -167,7 +199,7 @@
   const CLOUDY_PCT = 50;   // % mittlere Bewölkung -> bewölkt
 
   const CACHE_KEY = 'wetter-cache';
-  const MAX_AGE = 30 * 60 * 1000;   // nach 30 Min. automatisch neu laden
+  const FORECAST_DAYS = 9;   // reicht bis zum Sonntag des nächsten Wochenendes
 
   // ---------- Icons ----------
   const CLOUD = 'M17.5 19H8a5 5 0 1 1 1.1-9.88A6 6 0 0 1 20.6 11.3 4 4 0 0 1 17.5 19Z';
@@ -206,6 +238,7 @@
   const $status = document.getElementById('status');
   const $days = document.getElementById('days');
   const $refresh = document.getElementById('refresh');
+  const $weekendNote = document.getElementById('weekendNote');
 
   const pad = n => String(n).padStart(2, '0');
   const clock = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -220,7 +253,7 @@
       latitude: loc.lat, longitude: loc.lon,
       hourly: 'temperature_2m,precipitation_probability,precipitation,snowfall,weather_code,cloud_cover,wind_gusts_10m,is_day',
       timezone: 'Europe/Berlin',
-      forecast_days: 2
+      forecast_days: FORECAST_DAYS
     });
     return `https://api.open-meteo.com/v1/forecast?${p}`;
   }
@@ -255,16 +288,33 @@
     return { temp, prob, mm, gust, kind, endTime: h.time[idx[idx.length - 1]] };
   }
 
-  function render(data, fetchedAt) {
-    const loc = currentLoc();
-    $place.textContent = loc.name;
+  // Wochenende: Mo–Fr das kommende, Sa/So das nächste (das laufende steht schon unter "Aktuell")
+  function weekendOffsets() {
+    const dow = new Date().getDay();             // 0 = So, 6 = Sa
+    const sat = dow === 0 ? 6 : dow === 6 ? 7 : 6 - dow;
+    return [sat, sat + 1];
+  }
+
+  let tab = 'now';
+  let current = null;   // { data, at }
+
+  function render() {
+    if (!current) return;
+    const { data, at: fetchedAt } = current;
     const h = data.hourly;
     const now = new Date();
     const nowLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:00`;
 
-    $days.innerHTML = ['Heute', 'Morgen'].map((title, d) => {
+    const days = tab === 'now'
+      ? [['Heute', 0], ['Morgen', 1]]
+      : weekendOffsets().map((d, i) => [i === 0 ? 'Samstag' : 'Sonntag', d]);
+
+    $days.innerHTML = days.map(([title, d]) => {
+      if (h.time.length < (d + 1) * 24) return `<h2>${title}</h2><p class="hint">Noch keine Vorhersage verfügbar.</p>`;
       const date = new Date(h.time[d * 24].slice(0, 10) + 'T12:00');
-      const dateStr = date.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
+      const dateStr = date.toLocaleDateString('de-DE', tab === 'now'
+        ? { weekday: 'short', day: '2-digit', month: '2-digit' }
+        : { day: '2-digit', month: '2-digit' });
       const slots = SLOTS.map(slot => {
         const s = summarize(h, d, slot);
         const past = s.endTime < nowLocal;
@@ -283,6 +333,7 @@
       }).join('');
       return `<h2>${title} <span>· ${dateStr}</span></h2><div class="day">${slots}</div>`;
     }).join('');
+    $weekendNote.hidden = tab !== 'weekend';
 
     const at = new Date(fetchedAt);
     const sameDay = at.toDateString() === now.toDateString();
@@ -294,19 +345,21 @@
     try { return JSON.parse(localStorage.getItem(CACHE_KEY)) || null; } catch { return null; }
   }
 
-  // Gültig nur, wenn der Cache zum Ort gehört und mit dem heutigen Tag beginnt
+  // Gültig nur, wenn der Cache zum Ort gehört, mit dem heutigen Tag beginnt und lang genug ist
   function cacheFitsToday(c) {
     if (!c || c.loc !== currentLoc().id) return false;
     const n = new Date();
-    return c.data.hourly.time[0].startsWith(`${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`);
+    const t = c.data.hourly.time;
+    return t.length >= FORECAST_DAYS * 24 &&
+      t[0].startsWith(`${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`);
   }
 
+  // Neu geladen wird nur beim Öffnen der App und per Knopf, nicht beim Reiterwechsel
   let loading = false;
-  async function load(force) {
+  async function load() {
     const cached = readCache();
     const fits = cacheFitsToday(cached);
-    if (fits) render(cached.data, cached.at);
-    if (!force && fits && Date.now() - cached.at < MAX_AGE) return;
+    if (fits && !current) { current = cached; render(); }
     if (loading) return;
     loading = true;
     $refresh.classList.add('loading');
@@ -316,7 +369,8 @@
       const data = await res.json();
       const entry = { loc: currentLoc().id, at: Date.now(), data };
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(entry)); } catch {}
-      render(data, entry.at);
+      current = entry;
+      render();
     } catch (e) {
       $status.classList.add('error');
       $status.textContent = fits
@@ -328,12 +382,25 @@
     }
   }
 
-  $refresh.addEventListener('click', () => load(true));
+  // ---------- Reiter ----------
+  const $tabNow = document.getElementById('tabNow');
+  const $tabWeekend = document.getElementById('tabWeekend');
+  function showTab(name) {
+    tab = name;
+    $tabNow.setAttribute('aria-selected', String(name === 'now'));
+    $tabWeekend.setAttribute('aria-selected', String(name === 'weekend'));
+    render();
+  }
+  $tabNow.addEventListener('click', () => showTab('now'));
+  $tabWeekend.addEventListener('click', () => showTab('weekend'));
+
+  // Auslöser: App öffnen (Start oder Zurückholen aus dem Hintergrund) und Knopf
+  $refresh.addEventListener('click', load);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') load(false);
+    if (document.visibilityState === 'visible') load();
   });
   $place.textContent = currentLoc().name;
-  load(false);
+  load();
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
