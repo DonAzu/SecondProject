@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Wetter</title>
+  <meta name="theme-color" content="#0b84d8">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --text: #1b1f24;
+      --muted: #5c6670;
+      --border: #d5dbe3;
+      --accent: #0b84d8;
+      --sun: #f2a900;
+      --cloud: #8a96a3;
+      --rain: #1f7ae0;
+      --snow: #5fb4e8;
+      --wind: #5c6670;
+      --bolt: #f2a900;
+      --moon: #7c86c9;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1216;
+        --card: #191d23;
+        --text: #e8ecf1;
+        --muted: #9aa4af;
+        --border: #2c333c;
+        --accent: #4cb0ff;
+        --sun: #ffc233;
+        --cloud: #a3adb8;
+        --rain: #5aa2ff;
+        --snow: #9fd6ff;
+        --wind: #b4bec9;
+        --bolt: #ffc233;
+        --moon: #b4bbf0;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      padding: max(24px, env(safe-area-inset-top)) 16px 24px;
+    }
+    main { max-width: 440px; margin: 0 auto; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 8px 0 20px;
+    }
+    h1 { font-size: 1.5rem; font-weight: 600; margin: 0; }
+    .status { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+    .status.error { color: #d73a49; }
+    button.refresh {
+      flex: none;
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--accent);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    button.refresh svg { width: 22px; height: 22px; }
+    button.refresh.loading svg { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    h2 {
+      font-size: 1rem;
+      font-weight: 600;
+      margin: 20px 4px 10px;
+    }
+    h2 span { color: var(--muted); font-weight: 400; }
+    .day {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .slot {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 4px 14px;
+      text-align: center;
+      min-width: 0;
+    }
+    .slot.past { opacity: 0.5; }
+    .slot .name { font-size: 0.95rem; font-weight: 600; }
+    .slot .hours { color: var(--muted); font-size: 0.75rem; }
+    .slot svg.wx { width: 56px; height: 56px; margin: 8px auto 2px; display: block; }
+    .slot .label { color: var(--muted); font-size: 0.75rem; min-height: 1em; }
+    .slot .temp {
+      font-size: 1.7rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      margin: 6px 0 8px;
+    }
+    .slot .line {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 0.85rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .slot .line + .line { margin-top: 3px; }
+    .slot .line svg { width: 14px; height: 14px; flex: none; }
+    .slot .wind { color: var(--muted); font-size: 0.75rem; margin-top: 6px; }
+    .hint { color: var(--muted); font-size: 0.75rem; margin: 24px 4px 0; text-align: center; line-height: 1.5; }
+    .hint a { color: inherit; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1 id="place">Wetter</h1>
+      <div class="status" id="status">Lade …</div>
+    </div>
+    <button class="refresh" id="refresh" type="button" aria-label="Aktualisieren">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>
+      </svg>
+    </button>
+  </header>
+
+  <div id="days"></div>
+
+  <p class="hint">
+    Temperatur = Mittel · Regen % = höchster Wert · mm = Summe im Zeitfenster<br>
+    Daten: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (DWD ICON)<br>
+    Version v1
+  </p>
+</main>
+
+<script>
+  // ---------- Konfiguration ----------
+  // Weitere Orte später einfach hier ergänzen.
+  const LOCATIONS = [
+    { id: 'forstenried', name: 'München Forstenried', lat: 48.0869, lon: 11.4883 }
+  ];
+  const DEFAULT_LOCATION = 'forstenried';
+
+  // Zeitfenster (volle Stunden, Ende exklusiv)
+  const SLOTS = [
+    { name: 'Morgen', from: 6,  to: 11 },
+    { name: 'Mittag', from: 11, to: 16 },
+    { name: 'Abend',  from: 16, to: 22 }
+  ];
+
+  // Schwellwerte für das Icon
+  const STORM_GUST = 75;   // km/h Böen -> Sturm
+  const WINDY_GUST = 50;   // km/h Böen -> sehr windig
+  const WET_MM = 0.3;      // mm Niederschlag im Fenster -> Regen/Schnee
+  const CLOUDY_PCT = 50;   // % mittlere Bewölkung -> bewölkt
+
+  const CACHE_KEY = 'wetter-cache';
+  const MAX_AGE = 30 * 60 * 1000;   // nach 30 Min. automatisch neu laden
+
+  // ---------- Icons ----------
+  const CLOUD = 'M17.5 19H8a5 5 0 1 1 1.1-9.88A6 6 0 0 1 20.6 11.3 4 4 0 0 1 17.5 19Z';
+  const CLOUD_UP = 'M17.5 15H8a5 5 0 1 1 1.1-9.88A6 6 0 0 1 20.6 7.3 4 4 0 0 1 17.5 15Z';
+  const sunRays = (cx, cy, r1, r2) => Array.from({ length: 8 }, (_, i) => {
+    const a = i * Math.PI / 4;
+    return `<line x1="${cx + r1 * Math.cos(a)}" y1="${cy + r1 * Math.sin(a)}" x2="${cx + r2 * Math.cos(a)}" y2="${cy + r2 * Math.sin(a)}"/>`;
+  }).join('');
+  const ICONS = {
+    clear: `<g stroke="var(--sun)" stroke-width="1.8" stroke-linecap="round">${sunRays(12, 12, 7, 10)}</g>
+            <circle cx="12" cy="12" r="4.6" fill="var(--sun)"/>`,
+    night: `<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10Z" fill="var(--moon)"/>`,
+    cloudy: `<path d="${CLOUD}" fill="var(--cloud)"/>`,
+    rain: `<path d="${CLOUD_UP}" fill="var(--cloud)"/>
+           <g stroke="var(--rain)" stroke-width="1.9" stroke-linecap="round">
+             <line x1="8" y1="17.5" x2="7" y2="21"/><line x1="12.5" y1="17.5" x2="11.5" y2="21"/><line x1="17" y1="17.5" x2="16" y2="21"/>
+           </g>`,
+    snow: `<path d="${CLOUD_UP}" fill="var(--cloud)"/>
+           <g fill="var(--snow)"><circle cx="7.5" cy="18.5" r="1.4"/><circle cx="12" cy="20.5" r="1.4"/><circle cx="16.5" cy="18.5" r="1.4"/></g>`,
+    windy: `<g fill="none" stroke="var(--wind)" stroke-width="1.9" stroke-linecap="round">
+              <path d="M3 9h11a3 3 0 1 0-3-3"/><path d="M3 13h15a3 3 0 1 1-3 3"/><path d="M3 17h7"/>
+            </g>`,
+    storm: `<path d="${CLOUD_UP}" fill="var(--cloud)"/>
+            <path d="M13 13.5 9.5 19h3l-1.5 4.5 5-6.5h-3l1.5-3.5Z" fill="var(--bolt)"/>`
+  };
+  const LABELS = {
+    clear: 'Sonnig', night: 'Klar', cloudy: 'Bewölkt', rain: 'Regen',
+    snow: 'Schnee', windy: 'Sehr windig', storm: 'Sturm'
+  };
+  const DROP = `<svg viewBox="0 0 24 24"><path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11Z" fill="var(--rain)"/></svg>`;
+  const BUCKET = `<svg viewBox="0 0 24 24" fill="none" stroke="var(--rain)" stroke-width="2" stroke-linejoin="round"><path d="M5 6h14l-1.5 14h-11Z"/><path d="M6 12h12"/></svg>`;
+  const icon = kind => `<svg class="wx" viewBox="0 0 24 24" role="img" aria-label="${LABELS[kind]}">${ICONS[kind]}</svg>`;
+
+  // ---------- Daten ----------
+  const $place = document.getElementById('place');
+  const $status = document.getElementById('status');
+  const $days = document.getElementById('days');
+  const $refresh = document.getElementById('refresh');
+
+  const pad = n => String(n).padStart(2, '0');
+  const clock = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const currentLoc = () => LOCATIONS.find(l => l.id === DEFAULT_LOCATION) || LOCATIONS[0];
+
+  // WMO-Wettercodes von Open-Meteo
+  const isSnowCode = c => (c >= 71 && c <= 77) || c === 85 || c === 86;
+  const isThunderCode = c => c >= 95;
+
+  function apiUrl(loc) {
+    const p = new URLSearchParams({
+      latitude: loc.lat, longitude: loc.lon,
+      hourly: 'temperature_2m,precipitation_probability,precipitation,snowfall,weather_code,cloud_cover,wind_gusts_10m,is_day',
+      timezone: 'Europe/Berlin',
+      forecast_days: 2
+    });
+    return `https://api.open-meteo.com/v1/forecast?${p}`;
+  }
+
+  // Ein Zeitfenster aus den Stundenwerten zusammenfassen
+  function summarize(h, dayIdx, slot) {
+    const idx = [];
+    for (let hr = slot.from; hr < slot.to; hr++) idx.push(dayIdx * 24 + hr);
+    const vals = key => idx.map(i => h[key][i]).filter(v => v !== null && v !== undefined);
+    const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+    const max = a => a.length ? Math.max(...a) : null;
+    const sum = a => a.reduce((s, v) => s + v, 0);
+
+    const temp = avg(vals('temperature_2m'));
+    const prob = max(vals('precipitation_probability'));
+    const mm = sum(vals('precipitation'));
+    const snowCm = sum(vals('snowfall'));
+    const gust = max(vals('wind_gusts_10m')) ?? 0;
+    const cloud = avg(vals('cloud_cover')) ?? 0;
+    const codes = vals('weather_code');
+    const dayHours = vals('is_day');
+    const isDay = dayHours.filter(v => v === 1).length * 2 >= dayHours.length;
+
+    let kind;
+    if (gust >= STORM_GUST || codes.some(isThunderCode)) kind = 'storm';
+    else if (gust >= WINDY_GUST) kind = 'windy';
+    else if (mm >= WET_MM && (snowCm / 0.7 >= mm * 0.5 || codes.filter(isSnowCode).length * 2 >= codes.length)) kind = 'snow';
+    else if (mm >= WET_MM) kind = 'rain';
+    else if (cloud >= CLOUDY_PCT) kind = 'cloudy';
+    else kind = isDay ? 'clear' : 'night';
+
+    return { temp, prob, mm, gust, kind, endTime: h.time[idx[idx.length - 1]] };
+  }
+
+  function render(data, fetchedAt) {
+    const loc = currentLoc();
+    $place.textContent = loc.name;
+    const h = data.hourly;
+    const now = new Date();
+    const nowLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:00`;
+
+    $days.innerHTML = ['Heute', 'Morgen'].map((title, d) => {
+      const date = new Date(h.time[d * 24].slice(0, 10) + 'T12:00');
+      const dateStr = date.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
+      const slots = SLOTS.map(slot => {
+        const s = summarize(h, d, slot);
+        const past = s.endTime < nowLocal;
+        const mm = s.mm < 0.05 ? '0' : s.mm.toFixed(1).replace('.', ',');
+        return `
+          <div class="slot${past ? ' past' : ''}">
+            <div class="name">${slot.name}</div>
+            <div class="hours">${slot.from}–${slot.to} Uhr</div>
+            ${icon(s.kind)}
+            <div class="label">${LABELS[s.kind]}</div>
+            <div class="temp">${s.temp === null ? '–' : Math.round(s.temp) + '°'}</div>
+            <div class="line">${DROP}<span>${s.prob === null ? '–' : s.prob + ' %'}</span></div>
+            <div class="line">${BUCKET}<span>${mm} mm</span></div>
+            <div class="wind">Böen ${Math.round(s.gust)} km/h</div>
+          </div>`;
+      }).join('');
+      return `<h2>${title} <span>· ${dateStr}</span></h2><div class="day">${slots}</div>`;
+    }).join('');
+
+    const at = new Date(fetchedAt);
+    const sameDay = at.toDateString() === now.toDateString();
+    $status.classList.remove('error');
+    $status.textContent = `Stand ${sameDay ? '' : at.toLocaleDateString('de-DE') + ' '}${clock(at)}`;
+  }
+
+  function readCache() {
+    try { return JSON.parse(localStorage.getItem(CACHE_KEY)) || null; } catch { return null; }
+  }
+
+  // Gültig nur, wenn der Cache zum Ort gehört und mit dem heutigen Tag beginnt
+  function cacheFitsToday(c) {
+    if (!c || c.loc !== currentLoc().id) return false;
+    const n = new Date();
+    return c.data.hourly.time[0].startsWith(`${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`);
+  }
+
+  let loading = false;
+  async function load(force) {
+    const cached = readCache();
+    const fits = cacheFitsToday(cached);
+    if (fits) render(cached.data, cached.at);
+    if (!force && fits && Date.now() - cached.at < MAX_AGE) return;
+    if (loading) return;
+    loading = true;
+    $refresh.classList.add('loading');
+    try {
+      const res = await fetch(apiUrl(currentLoc()), { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const entry = { loc: currentLoc().id, at: Date.now(), data };
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(entry)); } catch {}
+      render(data, entry.at);
+    } catch (e) {
+      $status.classList.add('error');
+      $status.textContent = fits
+        ? `Offline – Stand ${clock(new Date(cached.at))}`
+        : 'Keine Verbindung – bitte später aktualisieren';
+    } finally {
+      loading = false;
+      $refresh.classList.remove('loading');
+    }
+  }
+
+  $refresh.addEventListener('click', () => load(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') load(false);
+  });
+  $place.textContent = currentLoc().name;
+  load(false);
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+</script>
+</body>
+</html>
